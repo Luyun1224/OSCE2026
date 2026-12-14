@@ -88,6 +88,12 @@
   .who .role.admin{background:#3a6df0}
   .btn-out{background:rgba(255,255,255,.12);color:#fff;font-size:13px;font-weight:700;padding:8px 14px;border-radius:9px}
   .btn-out:hover{background:rgba(255,255,255,.22)}
+  .btn-word{background:var(--orange);color:#fff;font-size:13px;font-weight:800;padding:8px 14px;border-radius:9px}
+  .btn-word:hover{background:var(--orange-d)}
+  .btn-rank{background:var(--orange)}
+  .btn-rank:hover{background:var(--orange-d)}
+  .rank-banner{font-size:13px;color:var(--navy);line-height:1.7;background:#fff4e4;border-bottom:1px solid #f6dcbb;padding:10px 20px}
+  .rank-banner b{color:var(--orange-d)}
 
   .wrap{max-width:1180px;margin:0 auto;padding:24px 18px 60px}
   .page-h{margin:6px 2px 18px}
@@ -247,7 +253,7 @@
     .topbar{padding:0 10px;height:auto;min-height:62px;gap:6px}
     .topbar .brand{flex:1}.topbar .logo{display:none}
     .topbar .ttl{white-space:normal;font-size:12px}
-    .topbar .right{gap:6px}.who{font-size:11px}.btn-out{padding:8px}
+    .topbar .right{gap:6px}.who{font-size:11px}.btn-out,.btn-word{padding:8px;font-size:12px}
     .case .ch{gap:8px}.case .no{width:32px;height:32px}
     .case .cmeta h3{font-size:14px}.video-link{font-size:11px}
     .mh{padding:12px;gap:8px}.mh h3{font-size:14px}
@@ -291,6 +297,7 @@
     </div>
     <div class="right">
       <div class="who"><span id="tb-name"></span><br><span class="role" id="tb-role"></span></div>
+      <button class="btn-word hidden" id="btn-word" onclick="exportWord()" title="輸出名次、單位、教案、團隊成員">輸出 Word</button>
       <button class="btn-out" id="btn-logout">登出</button>
     </div>
   </div>
@@ -306,6 +313,8 @@
    ===================================================================== */
 const CONFIG = {
   org: "奇美醫院 教學部 臨床技能中心",
+  // 「輸出 Word」的標題；團隊成員可在各案加 members:"王小明、陳小華" 後自動帶入。
+  exportTitle: "115年跨領域 OSCE 教案甄選成績排名",
 
   // 沿用單領域評審名單；密碼 demo 僅供本機試用，正式登入交由專用後端。
   accounts: {
@@ -599,6 +608,7 @@ function enterApp(name, role){
   $("#tb-name").textContent = name;
   const rl=$("#tb-role"); rl.textContent = role==="admin"?"管理者":"評審委員";
   rl.className = "role"+(role==="admin"?" admin":"");
+  $("#btn-word").classList.toggle("hidden", role!=="admin");
 }
 $("#lg-btn").addEventListener("click", doLogin);
 $("#lg-pass").addEventListener("keydown", e=>{ if(e.key==="Enter") doLogin(); });
@@ -812,33 +822,11 @@ function reviewerList(){
 
 /* ---------------- 管理者（admin）視圖 ---------------- */
 function renderAdmin(){
-  const all = DATA.getAll();
-  const reviewers = reviewerList();
+  // 每案：各委員紀錄 + 平均（admin-tools.js）
+  const { all, reviewers, rows } = adminRows();
 
-  // 每案：各委員紀錄 + 平均
-  const rows = CONFIG.cases.map(c=>{
-    const per = reviewers.map(r=>{
-      const rec = (all[r.username]&&all[r.username][c.id]) || null;
-      return { ...r, rec, done: !!(rec&&rec.submitted), total: rec&&rec.submitted? totalScore(rec):null };
-    });
-    const subs = per.filter(p=>p.done);
-    const avg = subs.length? subs.reduce((a,p)=>a+p.total,0)/subs.length : null;
-    return { c, per, subs:subs.length, avg };
-  });
-
-  // 排名（依平均；全部委員都評完才正式計名次，未完成者排於後）
-  const ranked = [...rows].sort((a,b)=>{
-    const fa=a.subs===reviewers.length, fb=b.subs===reviewers.length;
-    if(fa!==fb) return fa? -1:1;
-    return (b.avg??-1)-(a.avg??-1);
-  });
-  const rankMap={}; let lastAvg=null, lastRank=0;
-  ranked.forEach((r,i)=>{
-    if(reviewers.length && r.subs===reviewers.length){
-      if(r.avg!==lastAvg) lastRank=i+1;
-      rankMap[r.c.id]=lastRank; lastAvg=r.avg;
-    } else rankMap[r.c.id]=null;
-  });
+  // 排名（admin-tools.js）：一般模式須全部委員評完；「一鍵排名」則以目前分數排名
+  const { ranked, rankMap, forced } = computeRanking(rows, reviewers.length);
 
   // 統計
   const totalCells = CONFIG.cases.length*reviewers.length;
@@ -887,7 +875,7 @@ function renderAdmin(){
   const rankRows = ranked.map((r,i)=>{
     const rk = rankMap[r.c.id];
     return `<tr>
-      <td>${rk?`<span class="rank-b ${rk<=3?'r'+rk:''}">${rk}</span>`:'<span class="s-no">未完成</span>'}</td>
+      <td>${rk?`<span class="rank-b ${rk<=3?'r'+rk:''}">${rk}</span>`:(forced?'<span class="s-no">未評分</span>':'<span class="s-no">未完成</span>')}</td>
       <td class="tl"><span class="title-cell">第 ${r.c.id} 案<small>${esc(r.c.title)}</small></span></td>
       <td>${r.avg!=null?`<b style="color:var(--navy);font-size:15px">${fmt(r.avg)}</b> <small style="color:var(--muted)">/100</small>`:'<span class="s-no">—</span>'}</td>
       ${r.per.map(p=>`<td>${p.done?fmt(p.total):'<span class="s-no">—</span>'}</td>`).join("")}
@@ -931,7 +919,11 @@ function renderAdmin(){
     </div>
 
     <div class="panel">
-      <div class="panel-h"><h3><span class="dot"></span>教案排名（依委員平均總分）</h3></div>
+      <div class="panel-h">
+        <h3><span class="dot"></span>教案排名（依委員平均總分）</h3>
+        <div style="display:flex;gap:8px">${rankControlsHtml()}</div>
+      </div>
+      ${rankBannerHtml()}
       <div class="tbl-scroll"><table>
         <thead><tr><th>名次</th><th class="tl">教案</th><th>平均總分</th>${reviewers.map(r=>`<th>${esc(r.name)}</th>`).join("")}<th>完成</th></tr></thead>
         <tbody>${rankRows}</tbody>
@@ -939,7 +931,7 @@ function renderAdmin(){
     </div>
 
     <div class="note">
-      <b>排名規則：</b>以所有委員「總分平均」由高到低排序；尚未所有委員全部評完的教案，暫不列入正式名次（顯示「—」），待全部評核完成後即自動計算。同分並列名次，後續名次跳號（例如 1、1、3）。匯出 CSV 可作為呈核或上傳 Google Sheet 之用。
+      <b>排名規則：</b>以所有委員「總分平均」由高到低排序；尚未所有委員全部評完的教案，暫不列入正式名次（顯示「—」），待全部評核完成後即自動計算；若確定評核已結束（例如有委員不評分），可按「一鍵排名」以目前已評分數的平均直接排名。同分並列名次，後續名次跳號（例如 1、1、3）。匯出 CSV 可作為呈核或上傳 Google Sheet 之用；右上「輸出 Word」可產出名次、單位、教案、團隊成員一覽表。
     </div>
   `;
 }
@@ -990,5 +982,6 @@ window.exportCSV = function(){
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 };
 </script>
+<script src="admin-tools.js"></script>
 </body>
 </html>
